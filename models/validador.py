@@ -1,103 +1,121 @@
-"""Validaciones de datos y seguridad. Toda entrada del usuario pasa por aquí
-ANTES de llegar a la base de datos o al autenticador."""
 import re
 
-from models.config import ErrorApp, MAX_BYTES_BCRYPT, ROLES_VALIDOS
 
-_RE_NOMBRE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]{1,99}")
-_RE_CORREO = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-_RE_TELEFONO = re.compile(r"\+?\d{8,15}")
-_RE_RUT = re.compile(r"(\d{7,8})-?([\dK])")
-_RE_CARGO = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ .-]{2,49}")
+class Validador:
 
+    MAX_BYTES_CONTRASENA = 72   
 
-def _texto(valor) -> str:
-    return (valor or "").strip()
+    PATRON_NOMBRE = r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]{1,99}"
+    PATRON_CORREO = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
+    PATRON_TELEFONO = r"\+?\d{8,15}"
+    PATRON_RUT = r"(\d{7,8})-?([\dK])"
+    PATRON_CARGO = r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ .-]{2,49}"
 
+    def validar_nombre(self, nombre):
+        nombre = nombre.strip()
+        if nombre == "":
+            print("El nombre no puede estar vacío.")
+            return False
+        if re.fullmatch(self.PATRON_NOMBRE, nombre) is None:
+            print("Nombre inválido: use solo letras (2 a 100 caracteres).")
+            return False
+        return True
 
-def validar_nombre(texto: str) -> str:
-    texto = _texto(texto)
-    if not texto:
-        raise ErrorApp("El nombre no puede estar vacío.")
-    if not _RE_NOMBRE.fullmatch(texto):
-        raise ErrorApp("Nombre inválido: use solo letras (2 a 100 caracteres).")
-    return " ".join(texto.split())
+    def validar_correo(self, correo):
+        correo = correo.strip().lower()
+        if correo == "":
+            print("El correo no puede estar vacío.")
+            return False
+        if len(correo) > 100 or re.fullmatch(self.PATRON_CORREO, correo) is None:
+            print("Correo inválido. Ejemplo: nombre@dominio.cl")
+            return False
+        return True
 
+    def validar_contrasena(self, contrasena, nueva=False):
+        if contrasena.strip() == "":
+            print("La contraseña no puede estar vacía.")
+            return False
 
-def validar_correo(texto: str) -> str:
-    texto = _texto(texto).lower()
-    if not texto:
-        raise ErrorApp("El correo no puede estar vacío.")
-    if len(texto) > 100 or not _RE_CORREO.fullmatch(texto):
-        raise ErrorApp("Correo inválido. Ejemplo: nombre@dominio.cl")
-    return texto
+        tiene_control = any(ord(c) < 32 or ord(c) == 127 for c in contrasena)
+        if tiene_control or len(contrasena.encode("utf-8")) > self.MAX_BYTES_CONTRASENA:
+            print("La contraseña ingresada no es válida.")
+            return False
 
+        if nueva:
+            if len(contrasena) < 8:
+                print("La contraseña debe tener al menos 8 caracteres.")
+                return False
+            if not (re.search(r"[a-z]", contrasena) and re.search(r"[A-Z]", contrasena)
+                    and re.search(r"\d", contrasena)):
+                print("La contraseña debe incluir mayúsculas, minúsculas y números.")
+                return False
+        return True
 
-def validar_password(texto: str, nueva: bool = False) -> str:
-    """Con nueva=False solo se revisa que sea utilizable (login).
-    Con nueva=True se exige una contraseña robusta (registro)."""
-    if not (texto or "").strip():
-        raise ErrorApp("La contraseña no puede estar vacía.")
-    if any(ord(c) < 32 or ord(c) == 127 for c in texto) or len(texto.encode("utf-8")) > MAX_BYTES_BCRYPT:
-        raise ErrorApp("La contraseña ingresada no es válida.")
-    if nueva:
-        if len(texto) < 8:
-            raise ErrorApp("La contraseña debe tener al menos 8 caracteres.")
-        if not (re.search(r"[a-z]", texto) and re.search(r"[A-Z]", texto) and re.search(r"\d", texto)):
-            raise ErrorApp("La contraseña debe incluir mayúsculas, minúsculas y números.")
-    return texto
+    def limpiar_telefono(self, telefono):
+        return re.sub(r"[ \-]", "", telefono.strip())
 
+    def validar_telefono(self, telefono):
+        telefono = self.limpiar_telefono(telefono)
+        if telefono == "":
+            print("El teléfono no puede estar vacío.")
+            return False
+        if re.fullmatch(self.PATRON_TELEFONO, telefono) is None:
+            print("Teléfono inválido: use de 8 a 15 dígitos (puede llevar '+').")
+            return False
+        return True
 
-def validar_telefono(texto: str) -> str:
-    limpio = re.sub(r"[ \-]", "", _texto(texto))
-    if not limpio:
-        raise ErrorApp("El teléfono no puede estar vacío.")
-    if not _RE_TELEFONO.fullmatch(limpio):
-        raise ErrorApp("Teléfono inválido: use de 8 a 15 dígitos (puede llevar '+').")
-    return limpio
+    def formatear_rut(self, rut):
+        limpio = rut.replace(".", "").replace(" ", "").replace("-", "").upper()
+        return limpio[:-1] + "-" + limpio[-1]
 
+    def validar_rut(self, rut):
+        limpio = rut.replace(".", "").replace(" ", "").upper()
+        coincidencia = re.fullmatch(self.PATRON_RUT, limpio)
+        if coincidencia is None:
+            print("RUT inválido. Ejemplo: 12.345.678-5")
+            return False
 
-def validar_rut(texto: str) -> str:
-    """Valida RUT chileno con dígito verificador (módulo 11). Devuelve '12345678-5'."""
-    limpio = _texto(texto).replace(".", "").replace(" ", "").upper()
-    m = _RE_RUT.fullmatch(limpio)
-    if not m:
-        raise ErrorApp("RUT inválido. Ejemplo: 12.345.678-5")
-    cuerpo, dv = m.groups()
-    suma = sum(int(d) * f for d, f in zip(reversed(cuerpo), [2, 3, 4, 5, 6, 7] * 2))
-    esperado = 11 - suma % 11
-    esperado = "0" if esperado == 11 else "K" if esperado == 10 else str(esperado)
-    if dv != esperado:
-        raise ErrorApp("RUT inválido: el dígito verificador no corresponde.")
-    return f"{cuerpo}-{dv}"
+        cuerpo = coincidencia.group(1)
+        digito = coincidencia.group(2)
 
+        suma = 0
+        factor = 2
+        for numero in reversed(cuerpo):
+            suma += int(numero) * factor
+            factor = factor + 1 if factor < 7 else 2
 
-def validar_cargo(texto: str) -> str:
-    texto = _texto(texto)
-    if not texto:
-        raise ErrorApp("El cargo no puede estar vacío.")
-    if not _RE_CARGO.fullmatch(texto):
-        raise ErrorApp("Cargo inválido: use solo letras (3 a 50 caracteres).")
-    return " ".join(texto.split())
+        esperado = 11 - suma % 11
+        if esperado == 11:
+            esperado = "0"
+        elif esperado == 10:
+            esperado = "K"
+        else:
+            esperado = str(esperado)
 
+        if digito != esperado:
+            print("RUT inválido: el dígito verificador no corresponde.")
+            return False
+        return True
 
-def validar_rol(texto: str) -> str:
-    rol = _texto(texto).upper()
-    if rol not in ROLES_VALIDOS:
-        raise ErrorApp("Rol no válido. Opciones: " + ", ".join(ROLES_VALIDOS) + ".")
-    return rol
+    def validar_cargo(self, cargo):
+        cargo = cargo.strip()
+        if cargo == "":
+            print("El cargo no puede estar vacío.")
+            return False
+        if re.fullmatch(self.PATRON_CARGO, cargo) is None:
+            print("Cargo inválido: use solo letras (3 a 50 caracteres).")
+            return False
+        return True
 
+    def validar_opcion(self, opcion, validas):
+        if opcion.strip() not in validas:
+            print("Opción no válida. Intenta nuevamente.")
+            return False
+        return True
 
-def validar_opcion(texto: str, validas) -> str:
-    opcion = _texto(texto)
-    if opcion not in validas:
-        raise ErrorApp("Opción no válida. Intente nuevamente.")
-    return opcion
-
-
-def validar_entero_positivo(texto, maximo: int = 9999, nombre: str = "El valor") -> int:
-    """Útil para cupos, cantidad de personas, ids, etc."""
-    texto = _texto(str(texto) if texto is not None else "")
-    if not texto.isdigit() or not (1 <= int(texto) <= maximo):
-        raise ErrorApp(f"{nombre} debe ser un número entero entre 1 y {maximo}.")
-    return int(texto)
+    def validar_entero_positivo(self, texto, maximo=9999, nombre="El valor"):
+        texto = texto.strip()
+        if not texto.isdigit() or not (1 <= int(texto) <= maximo):
+            print(nombre, "debe ser un número entero entre 1 y", maximo, ".")
+            return False
+        return True

@@ -1,147 +1,227 @@
-"""Registro, login y hash de contraseñas (bcrypt)."""
 import time
 
 import bcrypt
+import oracledb
 
-from models.conexion import Conexion
-from models.config import (BLOQUEO_LOGIN_SEG, MAX_INTENTOS_LOGIN, ROL_ADMINISTRADOR,
-                           ROL_CLIENTE, ErrorApp, ErrorIntegridad, obtener_logger)
-from models.usuario import Administrador, Cliente, Usuario
-from models.validador import (validar_cargo, validar_correo, validar_nombre,
-                              validar_password, validar_rut, validar_telefono)
-
-_log = obtener_logger()
-
-# Hash falso para gastar el mismo tiempo cuando el correo no existe
-# (evita deducir qué correos están registrados midiendo la demora).
-_HASH_SENUELO = bcrypt.hashpw(b"senuelo-no-usar", bcrypt.gensalt())
-
-_COLUMNAS = "id_usuario, nombre, correo, rol, telefono, documento, cargo"
-
-_SQL_INSERT = """
-    INSERT INTO usuarios (nombre, correo, contrasena_hash, rol, telefono, documento, cargo)
-    VALUES (:nombre, :correo, :hash, :rol, :telefono, :documento, :cargo)"""
+from models.administrador import Administrador
+from models.cliente import Cliente
+from models.conexion_bd import ConexionBD
+from models.usuario import Usuario
+from models.validador import Validador
 
 
 class Autenticador:
-    def __init__(self, conexion: Conexion = None):
-        self._db = conexion or Conexion()
-        self._usuario_actual = None
-        self._intentos = {}     
 
-    @property
-    def usuario_actual(self):
-        return self._usuario_actual
+    MAX_INTENTOS = 3
+    SEGUNDOS_BLOQUEO = 30
 
+    def __init__(self):
+        self.usuario_actual = None
+        self.validador = Validador()
+        self.intentos = {}      
+        self.bloqueados = {}    
+        self.hash_senuelo = bcrypt.hashpw(b"senuelo-no-usar", bcrypt.gensalt()).decode("utf-8")
 
-    @staticmethod
-    def hashear_password(password: str) -> str:
-        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    def encriptar(self, contrasena):
+        hash_bytes = bcrypt.hashpw(contrasena.encode("utf-8"), bcrypt.gensalt())
+        return hash_bytes.decode("utf-8")
 
-    @staticmethod
-    def verificar_password(password: str, hash_guardado) -> bool:
+    def verificar_contrasena(self, contrasena, hash_guardado):
+        if hash_guardado is None:
+            hash_guardado = self.hash_senuelo
+            bcrypt.checkpw(contrasena.encode("utf-8"), hash_guardado.encode("utf-8"))
+            return False
         try:
-            if hash_guardado is None:
-                bcrypt.checkpw(password.encode("utf-8"), _HASH_SENUELO)
-                return False
-            return bcrypt.checkpw(password.encode("utf-8"), hash_guardado.encode("utf-8"))
-        except (ValueError, TypeError):
+            return bcrypt.checkpw(contrasena.encode("utf-8"), hash_guardado.encode("utf-8"))
+        except ValueError:
+            return False
+        
+    def existe_correo(self, correo):
+        c = ConexionBD()
+        if c.conexion is None:
+            return None
+
+        try:
+            sql = "SELECT COUNT(*) FROM usuarios WHERE correo = :correo"
+            c.cursor.execute(sql, {"correo": correo})
+            return c.cursor.fetchone()[0] > 0
+        except oracledb.DatabaseError:
+            print("Error al acceder a la base de datos. Intenta nuevamente más tarde.")
+            return None
+        finally:
+            c.cursor.close()
+            c.conexion.close()
+
+    def existe_administrador(self):
+        c = ConexionBD()
+        if c.conexion is None:
+            return None
+
+        try:
+            sql = "SELECT COUNT(*) FROM usuarios WHERE rol = :rol"
+            c.cursor.execute(sql, {"rol": Usuario.ROL_ADMINISTRADOR})
+            return c.cursor.fetchone()[0] > 0
+        except oracledb.DatabaseError:
+            print("Error al acceder a la base de datos. Intenta nuevamente más tarde.")
+            return None
+        finally:
+            c.cursor.close()
+            c.conexion.close()
+
+    def crear_usuario_desde_fila(self, fila):
+        id_usuario, nombre, correo, rol, telefono, documento, cargo = fila
+        if rol == Usuario.ROL_ADMINISTRADOR:
+            return Administrador(nombre, correo, cargo, id_usuario)
+        return Cliente(nombre, correo, telefono, documento, id_usuario)
+
+    def guardar_usuario(self, nombre, correo, contrasena_hash, rol, telefono, documento, cargo):
+        existe = self.existe_correo(correo)
+        if existe is None:
+            return False
+        if existe:
+            print("Ese correo ya está registrado.")
             return False
 
+        c = ConexionBD()
+        if c.conexion is None:
+            return False
 
-    def registrar_cliente(self, nombre, correo, clave, confirmacion, telefono, documento) -> Cliente:
-        nombre = validar_nombre(nombre)
-        correo = validar_correo(correo)
-        telefono = validar_telefono(telefono)
-        documento = validar_rut(documento)
-        hash_ = self._preparar_clave(clave, confirmacion)
-        self._insertar(nombre, correo, hash_, ROL_CLIENTE, telefono, documento, None)
-        _log.info("Cliente registrado: %s", correo)
-        return self._buscar_usuario(correo)
-
-    def registrar_administrador(self, actor, nombre, correo, clave, confirmacion, cargo) -> Administrador:
-        if actor is None:
-            if self._contar_administradores() > 0:
-                raise ErrorApp("No tiene permisos para registrar administradores.")
-        elif not (isinstance(actor, Usuario) and actor.es_administrador()):
-            raise ErrorApp("No tiene permisos para registrar administradores.")
-
-        nombre = validar_nombre(nombre)
-        correo = validar_correo(correo)
-        cargo = validar_cargo(cargo)
-        hash_ = self._preparar_clave(clave, confirmacion)
-        self._insertar(nombre, correo, hash_, ROL_ADMINISTRADOR, None, None, cargo)
-        _log.info("Administrador registrado: %s (por %s)", correo,
-                  actor.correo if actor else "configuración inicial")
-        return self._buscar_usuario(correo)
-
-    def _preparar_clave(self, clave, confirmacion) -> str:
-        clave = validar_password(clave, nueva=True)
-        if clave != confirmacion:
-            raise ErrorApp("Las contraseñas no coinciden.")
-        return self.hashear_password(clave)
-
-    def _insertar(self, nombre, correo, hash_, rol, telefono, documento, cargo):
         try:
-            self._db.escribir(_SQL_INSERT,
-                              {"nombre": nombre, "correo": correo, "hash": hash_, "rol": rol,
-                               "telefono": telefono, "documento": documento, "cargo": cargo},
-                              "No se pudo registrar el usuario.")
-        except ErrorIntegridad:
-            raise ErrorApp("Ese correo ya está registrado.") from None
+            sql = """INSERT INTO usuarios
+                         (nombre, correo, contrasena_hash, rol, telefono, documento, cargo)
+                     VALUES (:nombre, :correo, :hash, :rol, :telefono, :documento, :cargo)"""
+            c.cursor.execute(sql, {"nombre": nombre, "correo": correo, "hash": contrasena_hash,
+                                   "rol": rol, "telefono": telefono, "documento": documento,
+                                   "cargo": cargo})
+            c.conexion.commit()
+            return True
+        except oracledb.IntegrityError:
+            c.conexion.rollback()
+            print("Ese correo ya está registrado.")
+            return False
+        except oracledb.DatabaseError:
+            c.conexion.rollback()
+            print("No se pudo registrar el usuario. Intenta nuevamente más tarde.")
+            return False
+        finally:
+            c.cursor.close()
+            c.conexion.close()
 
-    def iniciar_sesion(self, correo, clave) -> Usuario:
-        correo = validar_correo(correo)
-        clave = validar_password(clave)
+    def registrar_cliente(self, nombre, correo, contrasena, confirmacion, telefono, documento):
+        v = self.validador
+        if not (v.validar_nombre(nombre) and v.validar_correo(correo)
+                and v.validar_telefono(telefono) and v.validar_rut(documento)
+                and v.validar_contrasena(contrasena, nueva=True)):
+            return False
+        if contrasena != confirmacion:
+            print("Las contraseñas no coinciden.")
+            return False
 
-        estado = self._intentos.setdefault(correo, {"fallos": 0, "bloqueado_hasta": 0.0})
-        restante = estado["bloqueado_hasta"] - time.monotonic()
-        if restante > 0:
-            raise ErrorApp(f"Demasiados intentos fallidos. Espere {int(restante) + 1} segundos.")
+        guardado = self.guardar_usuario(
+            " ".join(nombre.split()), correo.strip().lower(), self.encriptar(contrasena),
+            Usuario.ROL_CLIENTE, v.limpiar_telefono(telefono), v.formatear_rut(documento), None)
+        if guardado:
+            print("Cliente registrado correctamente.")
+        return guardado
 
-        filas = self._db.leer(f"SELECT {_COLUMNAS}, contrasena_hash FROM usuarios WHERE correo = :correo",
-                              {"correo": correo}, "No se pudo verificar el usuario.", 1)
-        fila = filas[0] if filas else None
-        hash_guardado = fila[-1] if fila else None
+    def registrar_administrador(self, actor, nombre, correo, contrasena, confirmacion, cargo):
+        if actor is None:
+            existe = self.existe_administrador()
+            if existe is None:
+                return False
+            if existe:
+                print("No tiene permisos para registrar administradores.")
+                return False
+        elif not actor.es_administrador():
+            print("No tiene permisos para registrar administradores.")
+            return False
 
-        if fila is not None and self.verificar_password(clave, hash_guardado):
-            self._intentos.pop(correo, None)
-            self._usuario_actual = Usuario.desde_fila(fila[:-1])
-            _log.info("Inicio de sesión correcto: %s", correo)
-            return self._usuario_actual
+        v = self.validador
+        if not (v.validar_nombre(nombre) and v.validar_correo(correo)
+                and v.validar_cargo(cargo)
+                and v.validar_contrasena(contrasena, nueva=True)):
+            return False
+        if contrasena != confirmacion:
+            print("Las contraseñas no coinciden.")
+            return False
 
-        estado["fallos"] += 1
-        _log.warning("Inicio de sesión fallido para: %s (fallo %d)", correo, estado["fallos"])
-        if estado["fallos"] >= MAX_INTENTOS_LOGIN:
-            estado.update(fallos=0, bloqueado_hasta=time.monotonic() + BLOQUEO_LOGIN_SEG)
-            raise ErrorApp(f"Demasiados intentos fallidos. Acceso bloqueado por {BLOQUEO_LOGIN_SEG} segundos.")
-        raise ErrorApp("Correo o contraseña incorrectos.")
+        guardado = self.guardar_usuario(
+            " ".join(nombre.split()), correo.strip().lower(), self.encriptar(contrasena),
+            Usuario.ROL_ADMINISTRADOR, None, None, " ".join(cargo.split()))
+        if guardado:
+            print("Administrador registrado correctamente.")
+        return guardado
+
+    def esta_bloqueado(self, correo):
+        if correo in self.bloqueados:
+            restante = self.bloqueados[correo] - time.time()
+            if restante > 0:
+                print("Demasiados intentos fallidos. Espere", int(restante) + 1, "segundos.")
+                return True
+            del self.bloqueados[correo]
+        return False
+
+    def registrar_fallo(self, correo):
+        self.intentos[correo] = self.intentos.get(correo, 0) + 1
+        if self.intentos[correo] >= self.MAX_INTENTOS:
+            self.intentos[correo] = 0
+            self.bloqueados[correo] = time.time() + self.SEGUNDOS_BLOQUEO
+            print("Demasiados intentos fallidos. Acceso bloqueado por",
+                  self.SEGUNDOS_BLOQUEO, "segundos.")
+        else:
+            print("Correo o contraseña incorrectos.")
+
+    def iniciar_sesion(self, correo, contrasena):
+        if not (self.validador.validar_correo(correo)
+                and self.validador.validar_contrasena(contrasena)):
+            return None
+
+        correo = correo.strip().lower()
+        if self.esta_bloqueado(correo):
+            return None
+
+        c = ConexionBD()
+        if c.conexion is None:
+            return None
+
+        try:
+            sql = """SELECT id_usuario, nombre, correo, rol, telefono, documento, cargo,
+                            contrasena_hash
+                       FROM usuarios WHERE correo = :correo"""
+            c.cursor.execute(sql, {"correo": correo})
+            fila = c.cursor.fetchone()
+
+            hash_guardado = fila[7] if fila is not None else None
+            if fila is not None and self.verificar_contrasena(contrasena, hash_guardado):
+                self.intentos.pop(correo, None)
+                self.usuario_actual = self.crear_usuario_desde_fila(fila[:7])
+                print("Inicio de sesión exitoso. Bienvenido/a,", self.usuario_actual.nombre)
+                return self.usuario_actual
+
+            if fila is None:
+                self.verificar_contrasena(contrasena, None)  
+            self.registrar_fallo(correo)
+            return None
+        except oracledb.DatabaseError:
+            print("Error al acceder a la base de datos. Intenta nuevamente más tarde.")
+            return None
+        finally:
+            c.cursor.close()
+            c.conexion.close()
 
     def cerrar_sesion(self):
-        if self._usuario_actual:
-            _log.info("Sesión cerrada: %s", self._usuario_actual.correo)
-        self._usuario_actual = None
+        self.usuario_actual = None
 
-    def exigir_sesion(self) -> Usuario:
-        if self._usuario_actual is None:
-            raise ErrorApp("Debe iniciar sesión para usar esta función.")
-        return self._usuario_actual
+    def exigir_sesion(self):
+        if self.usuario_actual is None:
+            print("Debe iniciar sesión para usar esta función.")
+            return False
+        return True
 
-    def exigir_administrador(self) -> Administrador:
-        usuario = self.exigir_sesion()
-        if not usuario.es_administrador():
-            raise ErrorApp("Esta función es solo para administradores.")
-        return usuario
-
-    def _buscar_usuario(self, correo) -> Usuario:
-        filas = self._db.leer(f"SELECT {_COLUMNAS} FROM usuarios WHERE correo = :correo",
-                              {"correo": correo}, "No se pudo leer el usuario.", 1)
-        return Usuario.desde_fila(filas[0])
-
-    def existe_administrador(self) -> bool:
-        return self._contar_administradores() > 0
-
-    def _contar_administradores(self) -> int:
-        filas = self._db.leer("SELECT COUNT(*) FROM usuarios WHERE rol = :rol",
-                              {"rol": ROL_ADMINISTRADOR}, "No se pudo verificar los administradores.", 1)
-        return int(filas[0][0])
+    def exigir_administrador(self):
+        if not self.exigir_sesion():
+            return False
+        if not self.usuario_actual.es_administrador():
+            print("Esta función es solo para administradores.")
+            return False
+        return True

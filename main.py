@@ -1,134 +1,118 @@
-import getpass
-import traceback
+from getpass import getpass
 
 from models.autenticador import Autenticador
-from models.config import ErrorApp, obtener_logger
-from models.validador import validar_opcion
+from models.validador import Validador
 
-_log = obtener_logger()
-
-
-def pedir(texto: str) -> str:
-    return input(texto).strip()
+validador = Validador()
 
 
-
-def registrar_cliente(auth: Autenticador):
-    nombre = pedir("Nombre completo: ")
-    correo = pedir("Correo: ")
-    telefono = pedir("Teléfono (ej: +56912345678): ")
-    documento = pedir("RUT (ej: 12.345.678-5): ")
-    clave = getpass.getpass("Contraseña (mín. 8, mayúscula, minúscula y número): ")
-    confirmacion = getpass.getpass("Repita la contraseña: ")
-    auth.registrar_cliente(nombre, correo, clave, confirmacion, telefono, documento)
-    print("Cliente registrado. Ahora puede iniciar sesión.")
+def pedir_texto(mensaje):
+    return input(mensaje).strip()
 
 
-def iniciar_sesion(auth: Autenticador):
-    usuario = auth.iniciar_sesion(pedir("Correo: "), getpass.getpass("Contraseña: "))
-    print(f" Bienvenido(a), {usuario.nombre}.")
+
+def menu_registrar_cliente(auth):
+    print("--REGISTRO DE CLIENTE--")
+    nombre = pedir_texto("Nombre completo: ")
+    correo = pedir_texto("Correo: ")
+    telefono = pedir_texto("Teléfono (ej: +56912345678): ")
+    documento = pedir_texto("RUT (ej: 12.345.678-5): ")
+    contrasena = getpass("Contraseña (mín. 8, mayúscula, minúscula y número): ")
+    confirmacion = getpass("Repite la contraseña: ")
+    auth.registrar_cliente(nombre, correo, contrasena, confirmacion, telefono, documento)
 
 
-def registrar_administrador(auth: Autenticador):
-    admin = auth.exigir_administrador()
-    nombre = pedir("Nombre completo: ")
-    correo = pedir("Correo: ")
-    cargo = pedir("Cargo: ")
-    clave = getpass.getpass("Contraseña: ")
-    confirmacion = getpass.getpass("Repita la contraseña: ")
-    auth.registrar_administrador(admin, nombre, correo, clave, confirmacion, cargo)
-    print("Administrador registrado.")
+def menu_iniciar_sesion(auth):
+    print("--INICIAR SESIÓN--")
+    correo = pedir_texto("Correo: ")
+    contrasena = getpass("Contraseña: ")
+    auth.iniciar_sesion(correo, contrasena)
 
 
-# menus
-def crear_administrador_inicial(auth: Autenticador):
-    if auth.existe_administrador():
-        raise ErrorApp("Ya existe un administrador. Solicite a uno de ellos que registre nuevas cuentas.")
-
-    nombre = pedir("Nombre completo: ")
-    correo = pedir("Correo: ")
-    cargo = pedir("Cargo: ")
-    clave = getpass.getpass("Contraseña (mín. 8, mayúscula, minúscula y número): ")
-    confirmacion = getpass.getpass("Repita la contraseña: ")
-
-    admin = auth.registrar_administrador(
-        None, nombre, correo, clave, confirmacion, cargo
-    )
-    print(f" Administrador inicial creado: {admin}")
-    print("Ahora puede iniciar sesión con esa cuenta.")
+def menu_registrar_administrador(auth, actor):
+    print("--REGISTRO DE ADMINISTRADOR--")
+    nombre = pedir_texto("Nombre completo: ")
+    correo = pedir_texto("Correo: ")
+    cargo = pedir_texto("Cargo: ")
+    contrasena = getpass("Contraseña (mín. 8, mayúscula, minúscula y número): ")
+    confirmacion = getpass("Repite la contraseña: ")
+    auth.registrar_administrador(actor, nombre, correo, contrasena, confirmacion, cargo)
 
 
-def menu_acceso(auth: Autenticador) -> bool:
-    print("VIAJES AVENTURA - ACCESO ")
+# ----------------------------- menús ---------------------------------------
+def menu_acceso(auth):
+    """Devuelve True si el usuario quiere salir del programa."""
+    hay_admin = auth.existe_administrador()
+
+    print("--VIAJES AVENTURA - ACCESO--")
     print("1. Iniciar sesión")
     print("2. Registrarse como cliente")
-    if not auth.existe_administrador():
+    validas = ["0", "1", "2"]
+    if hay_admin is False:
         print("3. Crear administrador inicial")
+        validas.append("3")
     print("0. Salir")
 
-    try:
-        validas = ("0", "1", "2", "3") if not auth.existe_administrador() else ("0", "1", "2")
-        opcion = validar_opcion(pedir("Opción: "), validas)
-        if opcion == "1":
-            iniciar_sesion(auth)
-        elif opcion == "2":
-            registrar_cliente(auth)
-        elif opcion == "3":
-            crear_administrador_inicial(auth)
-        else:
-            return False
-    except ErrorApp as e:
-        print(f" {e}")
-    return True
+    opcion = pedir_texto("Elige una opción: ")
+    if not validador.validar_opcion(opcion, validas):
+        return False
+
+    if opcion == "1":
+        menu_iniciar_sesion(auth)
+    elif opcion == "2":
+        menu_registrar_cliente(auth)
+    elif opcion == "3":
+        menu_registrar_administrador(auth, None)
+    else:
+        return True
+    return False
 
 
-def menu_principal(auth: Autenticador) -> bool:
+def menu_usuario(auth):
+    """Devuelve True si el usuario quiere salir del programa."""
     usuario = auth.usuario_actual
-    print(f"MENÚ PRINCIPAL ({usuario.rol}: {usuario.nombre})")
+    print("--MENÚ PRINCIPAL (" + usuario.rol + ": " + usuario.nombre + ")--")
+    # TODO (compañeros): aquí se agregan las opciones de destinos, paquetes y reservas.
+    #   Catálogo (destinos/paquetes): if not auth.exigir_administrador(): return False
+    #   Reservas:                     if not auth.exigir_sesion(): return False
     print("1. Ver mi perfil")
+    validas = ["0", "1", "9"]
     if usuario.es_administrador():
         print("2. Registrar nuevo administrador")
-    print("9. Cerrar sesión\n0. Salir")
-    try:
-        validas = ("0", "1", "2", "9") if usuario.es_administrador() else ("0", "1", "9")
-        opcion = validar_opcion(pedir("Opción: "), validas)
-        if opcion == "1":
-            print("\n" + str(usuario))
-        elif opcion == "2":
-            registrar_administrador(auth)
-        elif opcion == "9":
-            auth.cerrar_sesion()
-            print("Sesión cerrada.")
-            return True
-        else:
-            return False
-    except ErrorApp as e:
-        print(f" {e}")
-    except Exception as e:
-        _log.exception("Error inesperado en el menú principal: %s", type(e).__name__)
-        print("Ocurrió un error inesperado. La operación fue cancelada.")
-    input("\nPresione ENTER para continuar...")
-    return True
+        validas.append("2")
+    print("9. Cerrar sesión")
+    print("0. Salir")
+
+    opcion = pedir_texto("Elige una opción: ")
+    if not validador.validar_opcion(opcion, validas):
+        return False
+
+    if opcion == "1":
+        print(usuario)
+    elif opcion == "2":
+        menu_registrar_administrador(auth, usuario)
+    elif opcion == "9":
+        auth.cerrar_sesion()
+        print("Sesión cerrada.")
+    else:
+        return True
+    return False
 
 
 def main():
     auth = Autenticador()
-    print("Sistema de gestión - Viajes Aventura")
-    try:
-        seguir = True
-        while seguir:
-            seguir = menu_principal(auth) if auth.usuario_actual else menu_acceso(auth)
-    except (KeyboardInterrupt, EOFError):
-        print("Interrupción detectada.")
-    except Exception as e:
-        _log.exception("Error inesperado fatal: %s", type(e).__name__)
-        print("Error inesperado. Detalle del error:")
-        traceback.print_exc()
-        input("\nPresiona ENTER para cerrar...")
-    finally:
-        auth.cerrar_sesion()
-    print("\nFIN DEL PROGRAMA")
+    salir = False
+    while not salir:
+        if auth.usuario_actual is None:
+            salir = menu_acceso(auth)
+        else:
+            salir = menu_usuario(auth)
+    auth.cerrar_sesion()
+    print("FIN DEL PROGRAMA")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print("\nPrograma finalizado.")
